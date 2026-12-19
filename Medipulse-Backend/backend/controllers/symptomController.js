@@ -2,9 +2,90 @@ import { GoogleGenerativeAI } from '@google/generative-ai';
 import doctorModel from '../models/doctorModel.js';
 import logger from '../utils/logger.js';
 
-const genAI = process.env.GEMINI_API_KEY
-    ? new GoogleGenerativeAI(process.env.GEMINI_API_KEY)
-    : null;
+const GEMINI_MODEL = 'gemini-3.8-flash';
+const MAX_OUTPUT_TOKENS = 2048;
+const MAX_RETRIES = 5;
+const BASE_RETRY_DELAY_MS = 500;
+
+let cachedGenAI = null;
+let cachedApiKey = null;
+
+const getGenAI = () => {
+    const apiKey = process.env.GEMINI_API_KEY?.trim();
+    if (!apiKey) return null;
+    if (!cachedGenAI || cachedApiKey !== apiKey) {
+        cachedGenAI = new GoogleGenerativeAI(apiKey);
+        cachedApiKey = apiKey;
+    }
+    return cachedGenAI;
+};
+
+const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const isRetryableError = (error) => {
+    const status = error?.status ?? error?.response?.status;
+    if (status === 429 || (status >= 500 && status < 600)) return true;
+
+    const message = String(error?.message || '').toLowerCase();
+    return (
+        message.includes('429') ||
+        message.includes('500') ||
+        message.includes('502') ||
+        message.includes('503') ||
+        message.includes('504') ||
+        message.includes('rate limit') ||
+        message.includes('resource exhausted') ||
+        message.includes('overloaded') ||
+        message.includes('unavailable') ||
+        message.includes('timeout') ||
+        message.includes('timed out') ||
+        message.includes('econnreset') ||
+        message.includes('etimedout') ||
+        message.includes('fetch failed') ||
+        message.includes('network')
+    );
+};
+
+const callGeminiWithRetry = async (client, prompt) => {
+    const model = client.getGenerativeModel({ model: GEMINI_MODEL });
+    const startTime = performance.now();
+
+    for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+        try {
+            const completion = await model.generateContent({
+                contents: [{ role: 'user', parts: [{ text: prompt }] }],
+                generationConfig: {
+                    temperature: 0.3,
+                    maxOutputTokens: MAX_OUTPUT_TOKENS,
+                    responseMimeType: 'application/json',
+                },
+            });
+
+            return {
+                completion,
+                attempts: attempt + 1,
+                roundTripMs: Math.round(performance.now() - startTime),
+            };
+        } catch (error) {
+            const shouldRetry = attempt < MAX_RETRIES && isRetryableError(error);
+            if (!shouldRetry) {
+                error.attempts = attempt + 1;
+                error.roundTripMs = Math.round(performance.now() - startTime);
+                throw error;
+            }
+
+            const jitter = Math.floor(Math.random() * 250);
+            const backoffMs = BASE_RETRY_DELAY_MS * Math.pow(2, attempt) + jitter;
+            logger.warn('Gemini call failed, retrying with exponential backoff', {
+                attempt: attempt + 1,
+                maxRetries: MAX_RETRIES,
+                nextRetryInMs: backoffMs,
+                error: error?.message,
+            });
+            await delay(backoffMs);
+        }
+    }
+};
 
 const SUPPORTED_SPECIALITIES = [
     'General physician', 'Gynecologist', 'Dermatologist',
@@ -94,46 +175,57 @@ const extractJson = (rawText) => {
 
 // ─── Main controller ──────────────────────────────────────────────────────────
 const checkSymptoms = async (req, res) => {
+    const requestStart = performance.now();
+
     try {
         const { symptoms } = req.body;
+        const trimmedSymptoms = typeof symptoms === 'string' ? symptoms.trim() : '';
 
-        if (!symptoms || symptoms.trim().length < 5) {
+        if (trimmedSymptoms.length < 5) {
             return res.json({ success: false, message: 'Please describe your symptoms in more detail.' });
         }
-        if (symptoms.trim().length > 1000) {
+        if (trimmedSymptoms.length > 1000) {
             return res.json({ success: false, message: 'Symptom description is too long. Please be concise.' });
         }
 
         let aiResult = null;
         let usedFallback = false;
+        let aiRoundTripMs = null;
+        let attempts = 0;
 
         // Try Gemini first
         try {
+            const genAI = getGenAI();
             if (!genAI) throw new Error('GEMINI_API_KEY is not configured');
 
-            const model = genAI.getGenerativeModel({ model: 'gemini-1.5-flash' });
-            const prompt = `${SYSTEM_PROMPT}\n\nPatient says: "${symptoms.trim()}"`;
+            const prompt = `${SYSTEM_PROMPT}\n\nPatient says: "${trimmedSymptoms}"`;
+            const response = await callGeminiWithRetry(genAI, prompt);
 
-            const completion = await model.generateContent({
-                contents: [{ role: 'user', parts: [{ text: prompt }] }],
-                generationConfig: {
-                    temperature: 0.3,
-                    maxOutputTokens: 300,
-                },
-            });
+            attempts = response.attempts;
+            aiRoundTripMs = response.roundTripMs;
 
-            const raw = completion.response?.text?.()?.trim();
+            const candidate = response.completion.response?.candidates?.[0];
+            const raw = response.completion.response?.text?.()?.trim();
             aiResult = extractJson(raw);
             if (!aiResult) {
-                logger.warn('Gemini non-JSON response, using fallback');
+                logger.warn('Gemini non-JSON response, using fallback', {
+                    finishReason: candidate?.finishReason,
+                    rawPreview: raw?.slice(0, 200),
+                });
             }
         } catch (aiError) {
-            logger.warn('Gemini unavailable, using keyword fallback', { error: aiError?.message });
+            attempts = aiError?.attempts ?? attempts;
+            aiRoundTripMs = aiError?.roundTripMs ?? aiRoundTripMs;
+            logger.warn('Gemini unavailable, using keyword fallback', {
+                error: aiError?.message,
+                attempts,
+                aiRoundTripMs,
+            });
         }
 
         // Use fallback if Gemini failed
         if (!aiResult) {
-            aiResult = keywordFallback(symptoms);
+            aiResult = keywordFallback(trimmedSymptoms);
             usedFallback = true;
         }
 
@@ -153,6 +245,9 @@ const checkSymptoms = async (req, res) => {
         return res.json({
             success: true,
             usedFallback,
+            roundTripMs: Math.round(performance.now() - requestStart),
+            aiRoundTripMs,
+            attempts,
             result: {
                 speciality: matchedSpeciality,
                 urgency: aiResult.urgency || 'medium',
