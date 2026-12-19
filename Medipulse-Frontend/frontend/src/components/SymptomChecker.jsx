@@ -19,6 +19,20 @@ const StarDisplay = ({ rating }) => (
     </span>
 );
 
+const formatDurationHMS = (ms) => {
+    if (ms === null || ms === undefined || Number.isNaN(ms)) return null;
+    const safeMs = Math.max(0, Math.round(ms));
+    const totalSeconds = Math.floor(safeMs / 1000);
+    const hours = Math.floor(totalSeconds / 3600);
+    const minutes = Math.floor((totalSeconds % 3600) / 60);
+    const seconds = totalSeconds % 60;
+    const millis = safeMs % 1000;
+
+    const pad2 = (n) => String(n).padStart(2, '0');
+    const pad3 = (n) => String(n).padStart(3, '0');
+    return `${pad2(hours)}:${pad2(minutes)}:${pad2(seconds)}.${pad3(millis)}`;
+};
+
 export default function SymptomChecker({ onClose }) {
     const { backendUrl, token, currencySymbol } = useContext(AppContext);
     const navigate = useNavigate();
@@ -27,6 +41,7 @@ export default function SymptomChecker({ onClose }) {
     const [loading, setLoading] = useState(false);
     const [result, setResult] = useState(null);   // { speciality, urgency, urgencyReason, suggestion, keywords }
     const [doctors, setDoctors] = useState([]);
+    const [roundTripMs, setRoundTripMs] = useState(null);
     const [error, setError] = useState('');
 
     const examples = [
@@ -42,6 +57,7 @@ export default function SymptomChecker({ onClose }) {
         setError('');
         setResult(null);
         setDoctors([]);
+        setRoundTripMs(null);
 
         try {
             const { data } = await axios.post(
@@ -52,6 +68,7 @@ export default function SymptomChecker({ onClose }) {
             if (data.success) {
                 setResult(data.result);
                 setDoctors(data.doctors || []);
+                setRoundTripMs(typeof data.roundTripMs === 'number' ? data.roundTripMs : null);
             } else {
                 setError(data.message || 'Something went wrong.');
             }
@@ -74,6 +91,7 @@ export default function SymptomChecker({ onClose }) {
     };
 
     const urgencyCfg = URGENCY_CONFIG[result?.urgency] || URGENCY_CONFIG.medium;
+    const formattedRoundTrip = formatDurationHMS(roundTripMs);
 
     return (
         <div className='fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm'>
@@ -94,11 +112,21 @@ export default function SymptomChecker({ onClose }) {
                             <p className='text-xs text-gray-400'>Powered by Gemini · Not a diagnosis</p>
                         </div>
                     </div>
-                    <button onClick={onClose} className='w-8 h-8 flex items-center justify-center rounded-lg hover:bg-gray-100 text-gray-400 hover:text-gray-600 transition-colors'>
-                        <svg className='w-5 h-5' fill='none' stroke='currentColor' viewBox='0 0 24 24'>
-                            <path strokeLinecap='round' strokeLinejoin='round' strokeWidth={2} d='M6 18L18 6M6 6l12 12' />
-                        </svg>
-                    </button>
+                    <div className='flex items-center gap-2'>
+                        {formattedRoundTrip && (
+                            <span
+                                title={`Round-trip time: ${roundTripMs} ms`}
+                                className='text-[11px] font-mono font-medium px-2.5 py-1 rounded-full bg-blue-50 text-blue-600 border border-blue-100'
+                            >
+                                {formattedRoundTrip}
+                            </span>
+                        )}
+                        <button onClick={onClose} className='w-8 h-8 flex items-center justify-center rounded-lg hover:bg-gray-100 text-gray-400 hover:text-gray-600 transition-colors'>
+                            <svg className='w-5 h-5' fill='none' stroke='currentColor' viewBox='0 0 24 24'>
+                                <path strokeLinecap='round' strokeLinejoin='round' strokeWidth={2} d='M6 18L18 6M6 6l12 12' />
+                            </svg>
+                        </button>
+                    </div>
                 </div>
 
                 <div className='p-6 space-y-5'>
@@ -255,7 +283,7 @@ export default function SymptomChecker({ onClose }) {
 
                             {/* Try again */}
                             <button
-                                onClick={() => { setResult(null); setDoctors([]); setSymptoms(''); }}
+                                onClick={() => { setResult(null); setDoctors([]); setSymptoms(''); setRoundTripMs(null); }}
                                 className='w-full text-sm text-gray-500 hover:text-gray-700 py-2 transition-colors'
                             >
                                 ← Check different symptoms

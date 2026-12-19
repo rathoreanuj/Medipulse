@@ -1,6 +1,7 @@
 import { GoogleGenerativeAI } from '@google/generative-ai';
 import doctorModel from '../models/doctorModel.js';
 import logger from '../utils/logger.js';
+import { findMoreLikeThis, saveToSymptomCache } from '../cache/symptomCache.js';
 
 const GEMINI_MODEL = 'gemini-3.8-flash';
 const MAX_OUTPUT_TOKENS = 2048;
@@ -190,37 +191,49 @@ const checkSymptoms = async (req, res) => {
 
         let aiResult = null;
         let usedFallback = false;
+        let cached = false;
         let aiRoundTripMs = null;
         let attempts = 0;
 
-        // Try Gemini first
-        try {
-            const genAI = getGenAI();
-            if (!genAI) throw new Error('GEMINI_API_KEY is not configured');
+        // 1. Check MLT inverted-index cache first
+        const cacheStart = performance.now();
+        const cacheHit = findMoreLikeThis(trimmedSymptoms);
+        if (cacheHit) {
+            aiResult = cacheHit.doc.result;
+            cached = true;
+            aiRoundTripMs = Math.round(performance.now() - cacheStart);
+        } else {
+            // 2. Call Gemini on cache miss
+            try {
+                const genAI = getGenAI();
+                if (!genAI) throw new Error('GEMINI_API_KEY is not configured');
 
-            const prompt = `${SYSTEM_PROMPT}\n\nPatient says: "${trimmedSymptoms}"`;
-            const response = await callGeminiWithRetry(genAI, prompt);
+                const prompt = `${SYSTEM_PROMPT}\n\nPatient says: "${trimmedSymptoms}"`;
+                const response = await callGeminiWithRetry(genAI, prompt);
 
-            attempts = response.attempts;
-            aiRoundTripMs = response.roundTripMs;
+                attempts = response.attempts;
+                aiRoundTripMs = response.roundTripMs;
 
-            const candidate = response.completion.response?.candidates?.[0];
-            const raw = response.completion.response?.text?.()?.trim();
-            aiResult = extractJson(raw);
-            if (!aiResult) {
-                logger.warn('Gemini non-JSON response, using fallback', {
-                    finishReason: candidate?.finishReason,
-                    rawPreview: raw?.slice(0, 200),
+                const candidate = response.completion.response?.candidates?.[0];
+                const raw = response.completion.response?.text?.()?.trim();
+                aiResult = extractJson(raw);
+                if (aiResult) {
+                    saveToSymptomCache(trimmedSymptoms, aiResult);
+                } else {
+                    logger.warn('Gemini non-JSON response, using fallback', {
+                        finishReason: candidate?.finishReason,
+                        rawPreview: raw?.slice(0, 200),
+                    });
+                }
+            } catch (aiError) {
+                attempts = aiError?.attempts ?? attempts;
+                aiRoundTripMs = aiError?.roundTripMs ?? aiRoundTripMs;
+                logger.warn('Gemini unavailable, using keyword fallback', {
+                    error: aiError?.message,
+                    attempts,
+                    aiRoundTripMs,
                 });
             }
-        } catch (aiError) {
-            attempts = aiError?.attempts ?? attempts;
-            aiRoundTripMs = aiError?.roundTripMs ?? aiRoundTripMs;
-            logger.warn('Gemini unavailable, using keyword fallback', {
-                error: aiError?.message,
-                attempts,
-                aiRoundTripMs,
-            });
         }
 
         // Use fallback if Gemini failed
@@ -244,6 +257,7 @@ const checkSymptoms = async (req, res) => {
 
         return res.json({
             success: true,
+            cached,
             usedFallback,
             roundTripMs: Math.round(performance.now() - requestStart),
             aiRoundTripMs,

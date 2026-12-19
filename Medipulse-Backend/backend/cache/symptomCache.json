@@ -1,0 +1,54 @@
+[
+  {
+    "id": "seed-1",
+    "prompt": "I have chest pain and shortness of breath",
+    "keywords": ["chest", "pain", "shortness", "breath"],
+    "result": {
+      "speciality": "Cardiologist",
+      "urgency": "high",
+      "urgencyReason": "Chest pain combined with shortness of breath requires prompt cardiac evaluation.",
+      "suggestion": "Please consult a Cardiologist as soon as possible to evaluate your chest pain and breathing difficulty. If symptoms are sudden, severe, or accompanied by sweating or dizziness, seek emergency medical care immediately.",
+      "keywords": ["chest pain", "shortness of breath", "cardiac"]
+    },
+    "createdAt": "2026-12-19T00:00:00.000Z"
+  },
+  {
+    "id": "seed-2",
+    "prompt": "My child has high fever and rash for 3 days",
+    "keywords": ["child", "high", "fever", "rash", "3", "days"],
+    "result": {
+      "speciality": "Pediatricians",
+      "urgency": "medium",
+      "urgencyReason": "A persistent high fever with a rash over 3 days in a child needs timely pediatric assessment.",
+      "suggestion": "We recommend booking an appointment with a Pediatrician promptly to examine the fever and rash. Keep your child hydrated, monitor their temperature, and seek urgent care if they become unusually drowsy or have difficulty breathing.",
+      "keywords": ["child", "high fever", "rash"]
+    },
+    "createdAt": "2026-12-19T00:00:00.000Z"
+  },
+  {
+    "id": "seed-3",
+    "prompt": "Severe headache and blurred vision",
+    "keywords": ["severe", "headache", "blurred", "vision"],
+    "result": {
+      "speciality": "Neurologist",
+      "urgency": "high",
+      "urgencyReason": "A severe headache paired with blurred vision should be evaluated promptly for neurological or vascular causes.",
+      "suggestion": "Please schedule an urgent consultation with a Neurologist to assess your headache and vision changes. Avoid straining your eyes, rest in a quiet room, and seek immediate emergency care if the headache came on suddenly or worsens rapidly.",
+      "keywords": ["severe headache", "blurred vision", "neurological"]
+    },
+    "createdAt": "2026-12-19T00:00:00.000Z"
+  },
+  {
+    "id": "seed-4",
+    "prompt": "Stomach ache and nausea after eating",
+    "keywords": ["stomach", "ache", "nausea", "eating"],
+    "result": {
+      "speciality": "Gastroenterologist",
+      "urgency": "medium",
+      "urgencyReason": "Recurring stomach ache and nausea after meals warrant a digestive evaluation.",
+      "suggestion": "We recommend consulting a Gastroenterologist to identify the cause of your post-meal stomach pain and nausea. Meanwhile, stick to light, bland meals, stay hydrated with small sips of water, and avoid spicy or oily foods.",
+      "keywords": ["stomach ache", "nausea", "after eating"]
+    },
+    "createdAt": "2026-12-19T00:00:00.000Z"
+  }
+]
