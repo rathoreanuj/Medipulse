@@ -20,7 +20,6 @@ import TermsOfService from './pages/TermsOfService'
 import Footer from './components/Footer'
 import { ToastContainer } from 'react-toastify';
 import 'react-toastify/dist/ReactToastify.css';
-import Verify from './pages/Verify'
 
 const App = () => {
   return (
@@ -43,7 +42,6 @@ const App = () => {
         <Route path='/reset-password' element={<ResetPassword />} />
         <Route path='/chat/:appointmentId' element={<Chat />} />
         <Route path='/video-call/:appointmentId' element={<VideoConsultation />} />
-        <Route path='/verify' element={<Verify />} />
         <Route path='/privacy-policy' element={<PrivacyPolicy />} />
         <Route path='/terms-of-service' element={<TermsOfService />} />
         <Route path='/terms' element={<TermsOfService />} />
