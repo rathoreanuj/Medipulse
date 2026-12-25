@@ -7,8 +7,8 @@ import doctorModel from "../models/doctorModel.js";
 import appointmentModel from "../models/appointmentModel.js";
 import reviewModel from "../models/reviewModel.js";
 import { v2 as cloudinary } from 'cloudinary';
-import { createNotification } from "../services/notificationService.js";
 import { sendOtpEmail, sendPasswordResetEmail } from "../services/emailService.js";
+import { parseAppointmentDateTime } from "../utils/dateTime.js";
 import logger from "../utils/logger.js";
 
 const registerUser = async (req, res) => {
@@ -131,8 +131,8 @@ const verifyOtp = async (req, res) => {
         // Clear OTP fields
         await userModel.findByIdAndUpdate(user._id, { otp: null, otpExpiry: null });
 
-        // Issue full JWT
-        const token = jwt.sign({ id: user._id }, process.env.JWT_SECRET);
+        // Issue full JWT with expiration
+        const token = jwt.sign({ id: user._id }, process.env.JWT_SECRET, { expiresIn: '7d' });
         res.json({ success: true, token });
     } catch (error) {
         logger.error('User controller error', { error: error.message });
@@ -232,7 +232,7 @@ const bookAppointment = async (req, res) => {
     try {
         const { userId, docId, slotDate, slotTime, paymentMode, consultationType } = req.body;
         const docData = await doctorModel.findById(docId).select("-password");
-        if (!docData.available) {
+        if (!docData || !docData.available) {
             return res.json({ success: false, message: 'Doctor Not Available' });
         }
         // Use atomic reservation to avoid race conditions
@@ -243,9 +243,11 @@ const bookAppointment = async (req, res) => {
         const commissionRate  = isVideo ? Number(process.env.VIDEO_COMMISSION_RATE  || 20) : 10;
         const finalAmount     = Math.round(docData.fees * (1 - discountPercent / 100) * 100) / 100;
 
-        // Attempt atomic reserve (creates a document if slot not already booked)
+        const slotStartUtc = parseAppointmentDateTime(slotDate, slotTime);
+
+        // Attempt atomic reserve (ignores cancelled docs; partial unique index blocks concurrent holds)
         const reservation = await appointmentModel.findOneAndUpdate(
-            { docId, slotDate, slotTime, status: { $ne: 'booked' } },
+            { docId, slotDate, slotTime, status: { $in: ['reserved', 'booked'] } },
             { $setOnInsert: {
                 userId,
                 docId,
@@ -254,6 +256,7 @@ const bookAppointment = async (req, res) => {
                 amount: finalAmount,
                 slotTime,
                 slotDate,
+                slotStartUtc,
                 date: Date.now(),
                 paymentMode: paymentMode || 'cash',
                 payment: false,
@@ -266,14 +269,11 @@ const bookAppointment = async (req, res) => {
             { upsert: true, new: true }
         );
 
-        // If reservation exists and belongs to someone else and is already booked, reject
-        if (reservation.status === 'booked' && String(reservation.userId) !== String(userId)) {
+        // If slot is already booked or reserved by another user, reject
+        if (String(reservation.userId) !== String(userId)) {
             return res.json({ success: false, message: 'Slot Not Available' });
         }
-
-        // If reservation was created for someone else (upsert returned existing reserved doc), check owner
-        if (String(reservation.userId) !== String(userId) && reservation.status === 'reserved') {
-            // slot reserved by another user — not available
+        if (reservation.status === 'booked') {
             return res.json({ success: false, message: 'Slot Not Available' });
         }
 
@@ -281,7 +281,7 @@ const bookAppointment = async (req, res) => {
         // If paymentMode is 'cash', immediately confirm booking (mark as booked)
         if (!paymentMode || paymentMode === 'cash') {
             const booked = await appointmentModel.findOneAndUpdate(
-                { _id: reservation._id, status: 'reserved' },
+                { _id: reservation._id, userId, status: 'reserved' },
                 { $set: { status: 'booked', payment: false } },
                 { new: true }
             );
@@ -304,6 +304,9 @@ const bookAppointment = async (req, res) => {
         res.json({ success: true, message: 'Slot Reserved', appointmentId: reservation._id, amount: finalAmount });
     } catch (error) {
         logger.error('User controller error', { error: error.message });
+        if (error?.code === 11000) {
+            return res.json({ success: false, message: 'Slot Not Available' });
+        }
         res.json({ success: false, message: error.message });
     }
 };
@@ -312,15 +315,22 @@ const cancelAppointment = async (req, res) => {
     try {
         const { userId, appointmentId } = req.body;
         const appointmentData = await appointmentModel.findById(appointmentId);
+        if (!appointmentData) {
+            return res.json({ success: false, message: 'Appointment not found' });
+        }
         if (appointmentData.userId !== userId) {
             return res.json({ success: false, message: 'Unauthorized action' });
         }
-        await appointmentModel.findByIdAndUpdate(appointmentId, { cancelled: true });
+        await appointmentModel.findByIdAndUpdate(appointmentId, { cancelled: true, status: 'cancelled' });
         const { docId, slotDate, slotTime } = appointmentData;
         const doctorData = await doctorModel.findById(docId);
-        let slots_booked = doctorData.slots_booked;
-        slots_booked[slotDate] = slots_booked[slotDate].filter(e => e !== slotTime);
-        await doctorModel.findByIdAndUpdate(docId, { slots_booked });
+        if (doctorData) {
+            const slots_booked = doctorData.slots_booked || {};
+            if (Array.isArray(slots_booked[slotDate])) {
+                slots_booked[slotDate] = slots_booked[slotDate].filter(e => e !== slotTime);
+                await doctorModel.findByIdAndUpdate(docId, { slots_booked });
+            }
+        }
 
         res.json({ success: true, message: 'Appointment Cancelled' });
     } catch (error) {

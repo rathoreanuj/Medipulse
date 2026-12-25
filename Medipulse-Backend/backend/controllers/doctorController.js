@@ -19,10 +19,10 @@ const loginDoctor = async (req, res) => {
         const isMatch = await bcrypt.compare(password, user.password)
 
         if (isMatch) {
-            const token = jwt.sign({ id: user._id }, process.env.JWT_SECRET)
+            const token = jwt.sign({ id: user._id }, process.env.JWT_SECRET, { expiresIn: '7d' })
             res.json({ success: true, token })
         } else {
-            res.json({ success: false, message: "Invalid credentials" })
+            res.status(401).json({ success: false, message: "Invalid credentials" })
         }
 
 
@@ -53,7 +53,17 @@ const appointmentCancel = async (req, res) => {
 
         const appointmentData = await appointmentModel.findById(appointmentId)
         if (appointmentData && appointmentData.docId === docId) {
-            await appointmentModel.findByIdAndUpdate(appointmentId, { cancelled: true })
+            await appointmentModel.findByIdAndUpdate(appointmentId, { cancelled: true, status: 'cancelled' })
+
+            // Release the slot in doctor's slots_booked
+            const doctorData = await doctorModel.findById(docId)
+            const slots_booked = doctorData?.slots_booked || {}
+            if (Array.isArray(slots_booked[appointmentData.slotDate])) {
+                slots_booked[appointmentData.slotDate] = slots_booked[appointmentData.slotDate].filter(
+                    e => e !== appointmentData.slotTime
+                )
+                await doctorModel.findByIdAndUpdate(docId, { slots_booked })
+            }
 
             // Notify the patient that the doctor cancelled
             await createNotification({
@@ -69,7 +79,7 @@ const appointmentCancel = async (req, res) => {
             return res.json({ success: true, message: 'Appointment Cancelled' })
         }
 
-        res.json({ success: false, message: 'Appointment Cancelled' })
+        res.json({ success: false, message: 'Not authorized or appointment not found' })
 
     } catch (error) {
         logger.error('Doctor controller error', { error: error.message })
