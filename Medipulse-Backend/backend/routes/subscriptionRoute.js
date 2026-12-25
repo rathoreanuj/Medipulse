@@ -9,6 +9,7 @@ import {
 import authUser from '../middleware/authUser.js';
 import authDoctor from '../middleware/authDoctor.js';
 import authAdmin from '../middleware/authAdmin.js';
+import authUserOrDoctor from '../middleware/authUserOrDoctor.js';
 
 const subscriptionRouter = express.Router();
 
@@ -20,8 +21,8 @@ subscriptionRouter.post('/doctor/create-payment', authDoctor, createSubscription
 subscriptionRouter.post('/patient/plan-status', authUser, getPatientPlanStatus);
 subscriptionRouter.post('/patient/create-payment', authUser, createSubscriptionPayment);
 
-// Shared verify (accessible by authenticated user or doctor)
-subscriptionRouter.post('/verify-payment', verifySubscriptionPayment);
+// Shared verify (authenticated user or doctor only)
+subscriptionRouter.post('/verify-payment', authUserOrDoctor, verifySubscriptionPayment);
 
 // Admin revenue stats
 subscriptionRouter.get('/admin/revenue-stats', authAdmin, getAdminRevenueStats);

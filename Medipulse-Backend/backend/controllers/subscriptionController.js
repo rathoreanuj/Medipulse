@@ -7,11 +7,11 @@ import logger from '../utils/logger.js';
 
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
 
-// Pricing in cents (Stripe uses smallest currency unit)
+// Pricing in INR paise (aligned with Revenue dashboard & UI display)
 const PLANS = {
-    doctor_pro: { amount: 1199, label: 'Doctor Pro Plan – 1 Month', durationDays: 30 },
-    patient_premium: { amount: 359, label: 'Patient Premium Plan – 1 Month', durationDays: 30 },
-    featured_week: { amount: 599, label: 'Featured Doctor Listing – 1 Week', durationDays: 7 },
+    doctor_pro: { amountInr: 999, amount: 99900, label: 'Doctor Pro Plan – 1 Month', durationDays: 30 },
+    patient_premium: { amountInr: 299, amount: 29900, label: 'Patient Premium Plan – 1 Month', durationDays: 30 },
+    featured_week: { amountInr: 499, amount: 49900, label: 'Featured Doctor Listing – 1 Week', durationDays: 7 },
 };
 
 // ─── Doctor plan status ───────────────────────────────────────────────────────
@@ -79,7 +79,7 @@ const createSubscriptionPayment = async (req, res) => {
 
         const paymentIntent = await stripe.paymentIntents.create({
             amount: plan.amount,
-            currency: 'usd',
+            currency: 'inr',
             metadata: { type, docId: docId || '', userId: userId || '', customerName },
             description: `${plan.label} – ${customerName}`,
         });
@@ -103,7 +103,16 @@ const verifySubscriptionPayment = async (req, res) => {
 
         const { type, docId, userId } = paymentIntent.metadata;
         const plan = PLANS[type];
-        if (!plan) return res.json({ success: false, message: 'Invalid plan type' });
+        if (!plan) return res.status(400).json({ success: false, message: 'Invalid plan type' });
+
+        // Enforce ownership against authenticated caller
+        const caller = req.auth;
+        if (caller?.role === 'user' && String(userId) !== String(caller.id)) {
+            return res.status(403).json({ success: false, message: 'Not authorized for this subscription payment' });
+        }
+        if (caller?.role === 'doctor' && String(docId) !== String(caller.id)) {
+            return res.status(403).json({ success: false, message: 'Not authorized for this subscription payment' });
+        }
 
         const expiry = new Date(Date.now() + plan.durationDays * 24 * 60 * 60 * 1000);
 
@@ -169,10 +178,10 @@ const getAdminRevenueStats = async (req, res) => {
         const activeFeatured = doctors.filter(d => d.isFeatured && d.featuredUntil && d.featuredUntil > now).length;
         const activePremiumPatients = users.filter(u => u.plan === 'premium' && u.planExpiry && u.planExpiry > now).length;
 
-        // Estimated monthly subscription revenue (current active subs × monthly price in INR)
-        const doctorSubRevenue = activeDoctorPro * 999;
-        const featuredRevenue = activeFeatured * 499;
-        const patientSubRevenue = activePremiumPatients * 299;
+        // Monthly subscription revenue in INR (derived from PLANS so Stripe charges & stats stay aligned)
+        const doctorSubRevenue = activeDoctorPro * PLANS.doctor_pro.amountInr;
+        const featuredRevenue = activeFeatured * PLANS.featured_week.amountInr;
+        const patientSubRevenue = activePremiumPatients * PLANS.patient_premium.amountInr;
 
         // Appointment count breakdown
         const paidAppointments = appointments.length;

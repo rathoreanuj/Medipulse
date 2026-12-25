@@ -12,11 +12,14 @@ import analyticsRouter from '../routes/analyticsRoute.js'
 import apiMetricsTracker from '../middleware/apiMetricsTracker.js'
 import { globalLimiter } from '../middleware/rateLimiter.js'
 import { corsMiddleware } from '../config/corsConfig.js'
+import { handleStripeWebhook } from '../controllers/paymentController.js'
 
 const createExpressApp = () => {
   const app = express()
 
   app.use(corsMiddleware)
+  // Stripe webhooks require the raw unparsed request body for signature verification
+  app.post('/api/payment/webhook', express.raw({ type: 'application/json' }), handleStripeWebhook)
   app.use(express.json())
   app.use(globalLimiter)
   app.use(apiMetricsTracker)

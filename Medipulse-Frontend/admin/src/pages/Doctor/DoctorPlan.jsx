@@ -96,7 +96,11 @@ const DoctorPlanInner = () => {
 
   const handlePaymentSuccess = async (intentId) => {
     try {
-      const { data } = await axios.post(`${backUrl}/api/subscription/verify-payment`, { paymentIntentId: intentId })
+      const { data } = await axios.post(
+        `${backUrl}/api/subscription/verify-payment`,
+        { paymentIntentId: intentId },
+        { headers: { dToken } }
+      )
       if (data.success) { setActiveModal(null); setClientSecret(''); await loadPlanStatus() }
     } catch (e) { console.error(e) }
   }
