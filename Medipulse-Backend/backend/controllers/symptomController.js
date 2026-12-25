@@ -3,10 +3,10 @@ import doctorModel from '../models/doctorModel.js';
 import logger from '../utils/logger.js';
 import { findMoreLikeThis, saveToSymptomCache } from '../cache/symptomCache.js';
 
-const GEMINI_MODEL = 'gemini-3.8-flash';
-const MAX_OUTPUT_TOKENS = 2048;
-const MAX_RETRIES = 5;
-const BASE_RETRY_DELAY_MS = 500;
+const GEMINI_MODEL = 'gemini-3.8-flash'; 
+const MAX_OUTPUT_TOKENS = 2048; 
+const MAX_RETRIES = 5; 
+const BASE_RETRY_DELAY_MS = 500; 
 
 let cachedGenAI = null;
 let cachedApiKey = null;
