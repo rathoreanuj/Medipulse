@@ -10,6 +10,8 @@ import { setNotificationSocketServer } from "./services/notificationService.js"
 import registerSocketHandlers from "./socket/registerSocketHandlers.js"
 import { startAppointmentReminderJob } from "./jobs/appointmentReminderJob.js"
 import { startWeeklyRevenueNotificationJob } from "./jobs/weeklyRevenueNotificationJob.js"
+import { startAppointmentHoldExpiryJob } from "./jobs/appointmentHoldExpiryJob.js"
+import { syncCacheFromMongo } from "./cache/symptomCache.js"
 import logger from './utils/logger.js'
 
 const port = process.env.PORT || 4000
@@ -18,6 +20,8 @@ const bootstrap = async () => {
   try {
     await connectDB()
     logger.info('Startup self-check passed: MongoDB connected')
+
+    await syncCacheFromMongo()
 
     await connectCloudinary()
     logger.info('Startup self-check passed: Cloudinary configured')
@@ -34,6 +38,7 @@ const bootstrap = async () => {
 
     const appointmentReminderTimer = startAppointmentReminderJob()
     const weeklyRevenueTimer = startWeeklyRevenueNotificationJob()
+    const holdExpiryTimer = startAppointmentHoldExpiryJob()
     logger.info('Startup self-check passed: background jobs started')
 
     // Keep Render free tier alive (ping every 14 min)
@@ -56,6 +61,7 @@ const bootstrap = async () => {
 
       clearInterval(appointmentReminderTimer)
       clearInterval(weeklyRevenueTimer)
+      clearInterval(holdExpiryTimer)
       clearInterval(keepAliveTimer)
       logger.info('Timers cleared')
 

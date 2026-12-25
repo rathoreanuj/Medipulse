@@ -1,13 +1,8 @@
-import { GoogleGenerativeAI } from '@google/generative-ai';
 import jwt from 'jsonwebtoken';
 import appointmentModel from '../models/appointmentModel.js';
-import userModel from '../models/userModel.js';
 import { sendConsultationSummaryEmail } from '../services/emailService.js';
+import { getGenAI, callGeminiWithRetry, extractJson, scrubPii } from '../services/geminiService.js';
 import logger from '../utils/logger.js';
-
-const genAI = process.env.GEMINI_API_KEY
-    ? new GoogleGenerativeAI(process.env.GEMINI_API_KEY)
-    : null;
 
 const SUMMARY_SYSTEM_PROMPT = `
 You are a medical documentation assistant for MediPulse.
@@ -45,22 +40,6 @@ const buildFallbackSummary = (notes, doctorName) => ({
     disclaimer: "This summary is AI-generated from doctor notes for informational purposes only. It does not replace professional medical advice. Always follow your doctor's instructions.",
 });
 
-const extractJson = (rawText) => {
-    if (!rawText) return null;
-
-    const cleaned = rawText.replace(/```json\s*/gi, '').replace(/```/g, '').trim();
-    const firstBrace = cleaned.indexOf('{');
-    const lastBrace = cleaned.lastIndexOf('}');
-    if (firstBrace === -1 || lastBrace === -1 || lastBrace <= firstBrace) return null;
-
-    const jsonSlice = cleaned.slice(firstBrace, lastBrace + 1);
-    try {
-        return JSON.parse(jsonSlice);
-    } catch {
-        return null;
-    }
-};
-
 // ── Main controller ──────────────────────────────────────────────────────────
 const generateConsultationSummary = async (req, res) => {
     try {
@@ -92,29 +71,39 @@ const generateConsultationSummary = async (req, res) => {
 
         let summary;
         let usedFallback = false;
+        let aiRoundTripMs = null;
+        let attempts = 0;
 
-        // Try Gemini
+        // Try Gemini with shared retry/backoff service
         try {
+            const genAI = getGenAI();
             if (!genAI) throw new Error('GEMINI_API_KEY is not configured');
 
-            const model = genAI.getGenerativeModel({ model: 'gemini-1.5-flash' });
-            const prompt = `${SUMMARY_SYSTEM_PROMPT}\n\nDoctor: Dr. ${doctorName}\nPatient: ${patientName}\nConsultation notes: "${notes || 'No notes provided'}"\nSpeciality: ${appointment.docData?.speciality || 'General'}`;
+            // Strip direct PII (real names, emails, phones) before sending notes to Gemini
+            const sanitizedNotes = scrubPii(notes || 'No notes provided');
+            const prompt = `${SUMMARY_SYSTEM_PROMPT}\n\nConsultation notes: "${sanitizedNotes}"\nSpeciality: ${appointment.docData?.speciality || 'General'}`;
+            const response = await callGeminiWithRetry(genAI, prompt, { temperature: 0.4 });
 
-            const completion = await model.generateContent({
-                contents: [{ role: 'user', parts: [{ text: prompt }] }],
-                generationConfig: {
-                    temperature: 0.4,
-                    maxOutputTokens: 500,
-                },
-            });
+            attempts = response.attempts;
+            aiRoundTripMs = response.roundTripMs;
 
-            const raw = completion.response?.text?.()?.trim();
+            const candidate = response.completion.response?.candidates?.[0];
+            const raw = response.completion.response?.text?.()?.trim();
             summary = extractJson(raw);
             if (!summary) {
-                logger.warn('Gemini non-JSON summary, using fallback');
+                logger.warn('Gemini non-JSON summary, using fallback', {
+                    finishReason: candidate?.finishReason,
+                    rawPreview: raw?.slice(0, 200),
+                });
             }
         } catch (aiError) {
-            logger.warn('Gemini summary failed, using fallback', { error: aiError?.message });
+            attempts = aiError?.attempts ?? attempts;
+            aiRoundTripMs = aiError?.roundTripMs ?? aiRoundTripMs;
+            logger.warn('Gemini summary failed, using fallback', {
+                error: aiError?.message,
+                attempts,
+                aiRoundTripMs,
+            });
         }
 
         if (!summary) {
@@ -136,6 +125,8 @@ const generateConsultationSummary = async (req, res) => {
             success: true,
             summary,
             usedFallback,
+            aiRoundTripMs,
+            attempts,
             message: `Consultation summary emailed to ${patientEmail}`,
         });
 

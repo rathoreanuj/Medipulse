@@ -1,7 +1,9 @@
 import fs from 'fs';
 import path from 'path';
+import mongoose from 'mongoose';
 import { fileURLToPath } from 'url';
 import logger from '../utils/logger.js';
+import symptomCacheModel from '../models/symptomCacheModel.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -79,6 +81,58 @@ const persistCacheToDisk = () => {
         fs.writeFileSync(CACHE_FILE_PATH, JSON.stringify(serializable, null, 2), 'utf-8');
     } catch (error) {
         logger.warn('Failed to persist symptom cache file', { error: error?.message });
+    }
+};
+
+const persistDocToMongo = (doc) => {
+    if (mongoose.connection.readyState !== 1) return;
+    symptomCacheModel
+        .updateOne(
+            { cacheId: doc.id },
+            {
+                $setOnInsert: {
+                    cacheId: doc.id,
+                    prompt: doc.prompt,
+                    keywords: doc.keywords,
+                    result: doc.result,
+                    createdAt: doc.createdAt,
+                },
+            },
+            { upsert: true }
+        )
+        .catch((error) => {
+            logger.warn('Failed to sync symptom cache entry to MongoDB', { error: error?.message });
+        });
+};
+
+/**
+ * Loads shared cache entries from MongoDB into memory so instances stay consistent
+ * across restarts (survives ephemeral container filesystems).
+ */
+const syncCacheFromMongo = async () => {
+    if (mongoose.connection.readyState !== 1) return;
+    try {
+        const docs = await symptomCacheModel.find({}).lean();
+        let added = 0;
+        for (const row of docs) {
+            if (row?.cacheId && row?.prompt && row?.result && !docsById.has(row.cacheId)) {
+                indexDocument({
+                    id: row.cacheId,
+                    prompt: row.prompt,
+                    keywords: row.keywords || [],
+                    result: row.result,
+                    createdAt: row.createdAt,
+                });
+                added += 1;
+            }
+        }
+        // Seed any local entries missing in MongoDB
+        for (const doc of docsById.values()) {
+            persistDocToMongo(doc);
+        }
+        logger.info('Symptom cache synced with MongoDB', { mongoEntries: docs.length, loadedNew: added });
+    } catch (error) {
+        logger.warn('Symptom cache MongoDB sync failed', { error: error?.message });
     }
 };
 
@@ -171,7 +225,8 @@ const saveToSymptomCache = (prompt, result) => {
 
     indexDocument(doc);
     persistCacheToDisk();
+    persistDocToMongo(doc);
     return doc;
 };
 
-export { findMoreLikeThis, saveToSymptomCache, extractKeywords };
+export { findMoreLikeThis, saveToSymptomCache, extractKeywords, syncCacheFromMongo };
