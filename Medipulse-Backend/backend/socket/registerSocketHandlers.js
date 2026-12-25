@@ -28,7 +28,12 @@ const registerSocketHandlers = (io) => {
 
         if (senderType === 'admin') {
           const decoded = jwt.verify(atoken, process.env.JWT_SECRET)
-          if (decoded !== process.env.ADMIN_EMAIL + process.env.ADMIN_PASSWORD) {
+          const isValidAdmin =
+            decoded &&
+            typeof decoded === 'object' &&
+            decoded.role === 'admin' &&
+            decoded.email === process.env.ADMIN_EMAIL
+          if (!isValidAdmin) {
             socket.emit('error', 'Not authorized')
             return
           }
@@ -56,7 +61,7 @@ const registerSocketHandlers = (io) => {
             socket.emit('error', 'Not authorized')
             return
           }
-        } else {
+        } else if (senderType === 'doctor') {
           const decoded = jwt.verify(dtoken, process.env.JWT_SECRET)
           senderId = decoded.id
           const appointment = await appointmentModel.findById(appointmentId)
@@ -64,6 +69,9 @@ const registerSocketHandlers = (io) => {
             socket.emit('error', 'Not authorized')
             return
           }
+        } else {
+          socket.emit('error', 'Invalid sender type')
+          return
         }
 
         socket.data.senderId = senderId
@@ -224,20 +232,37 @@ const registerSocketHandlers = (io) => {
       }
     })
 
+    const getAuthorizedVideoRoom = (requestedRoomId) => {
+      const joinedRoomId = socket.data.videoRoomId
+      if (!joinedRoomId || (requestedRoomId && requestedRoomId !== joinedRoomId)) {
+        socket.emit('video-error', 'Not authorized for this video room')
+        return null
+      }
+      return joinedRoomId
+    }
+
     socket.on('video-offer', ({ videoRoomId, sdp }) => {
-      socket.to(videoRoomId).emit('video-offer', { sdp })
+      const roomId = getAuthorizedVideoRoom(videoRoomId)
+      if (!roomId) return
+      socket.to(roomId).emit('video-offer', { sdp })
     })
 
     socket.on('video-answer', ({ videoRoomId, sdp }) => {
-      socket.to(videoRoomId).emit('video-answer', { sdp })
+      const roomId = getAuthorizedVideoRoom(videoRoomId)
+      if (!roomId) return
+      socket.to(roomId).emit('video-answer', { sdp })
     })
 
     socket.on('ice-candidate', ({ videoRoomId, candidate }) => {
-      socket.to(videoRoomId).emit('ice-candidate', { candidate })
+      const roomId = getAuthorizedVideoRoom(videoRoomId)
+      if (!roomId) return
+      socket.to(roomId).emit('ice-candidate', { candidate })
     })
 
     socket.on('end-call', ({ videoRoomId }) => {
-      io.to(videoRoomId).emit('call-ended')
+      const roomId = getAuthorizedVideoRoom(videoRoomId)
+      if (!roomId) return
+      io.to(roomId).emit('call-ended')
     })
 
     socket.on('disconnecting', () => {

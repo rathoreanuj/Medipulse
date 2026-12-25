@@ -13,24 +13,30 @@ const loginAdmin = async (req, res) => {
     try {
         const { email, password } = req.body;
         if (email === process.env.ADMIN_EMAIL && password === process.env.ADMIN_PASSWORD) {
-            const token = jwt.sign(email + password, process.env.JWT_SECRET);
+            const token = jwt.sign({ role: 'admin', email }, process.env.JWT_SECRET, { expiresIn: '1d' });
             res.json({ success: true, token });
         } else {
-            res.json({ success: false, message: "Invalid credentials" });
+            res.status(401).json({ success: false, message: "Invalid credentials" });
         }
     } catch (error) {
         logger.error('Admin controller error', { error: error.message });
-        res.json({ success: false, message: error.message });
+        res.status(500).json({ success: false, message: error.message });
     }
 };
 
 const appointmentsAdmin = async (req, res) => {
     try {
-        const appointments = await appointmentModel.find({});
+        const page = Number(req.query.page) || 0;
+        const limit = Number(req.query.limit) || 0;
+        let query = appointmentModel.find({}).sort({ date: -1 });
+        if (page > 0 && limit > 0) {
+            query = query.skip((page - 1) * limit).limit(Math.min(limit, 200));
+        }
+        const appointments = await query.lean();
         res.json({ success: true, appointments });
     } catch (error) {
         logger.error('Admin controller error', { error: error.message });
-        res.json({ success: false, message: error.message });
+        res.status(500).json({ success: false, message: error.message });
     }
 };
 
@@ -38,9 +44,17 @@ const appointmentCancel = async (req, res) => {
     try {
         const { appointmentId } = req.body;
         const appointmentData = await appointmentModel.findById(appointmentId);
-        await appointmentModel.findByIdAndUpdate(appointmentId, { cancelled: true });
+        await appointmentModel.findByIdAndUpdate(appointmentId, { cancelled: true, status: 'cancelled' });
 
         if (appointmentData) {
+            const doctorData = await doctorModel.findById(appointmentData.docId);
+            const slots_booked = doctorData?.slots_booked || {};
+            if (Array.isArray(slots_booked[appointmentData.slotDate])) {
+                slots_booked[appointmentData.slotDate] = slots_booked[appointmentData.slotDate].filter(
+                    e => e !== appointmentData.slotTime
+                );
+                await doctorModel.findByIdAndUpdate(appointmentData.docId, { slots_booked });
+            }
             await createNotification({
                 recipientType: 'user',
                 recipientId: appointmentData.userId,
@@ -121,19 +135,22 @@ const allDoctors = async (req, res) => {
 
 const adminDashboard = async (req, res) => {
     try {
-        const doctors = await doctorModel.find({});
-        const users = await userModel.find({});
-        const appointments = await appointmentModel.find({});
+        const [doctorCount, patientCount, appointmentCount, latestAppointments] = await Promise.all([
+            doctorModel.countDocuments({}),
+            userModel.countDocuments({}),
+            appointmentModel.countDocuments({}),
+            appointmentModel.find({}).sort({ date: -1 }).limit(50).lean(),
+        ]);
         const dashData = {
-            doctors: doctors.length,
-            appointments: appointments.length,
-            patients: users.length,
-            latestAppointments: appointments.reverse()
+            doctors: doctorCount,
+            appointments: appointmentCount,
+            patients: patientCount,
+            latestAppointments,
         };
         res.json({ success: true, dashData });
     } catch (error) {
         logger.error('Admin controller error', { error: error.message });
-        res.json({ success: false, message: error.message });
+        res.status(500).json({ success: false, message: error.message });
     }
 };
 
@@ -165,18 +182,20 @@ const fixCompletedAppointments = async (req, res) => {
 // Public stats endpoint for About page (no authentication required)
 const publicStats = async (req, res) => {
     try {
-        const doctors = await doctorModel.find({});
-        const appointments = await appointmentModel.find({});
-        
+        const [doctorCount, appointmentCount] = await Promise.all([
+            doctorModel.countDocuments({}),
+            appointmentModel.countDocuments({}),
+        ]);
+
         const statsData = {
-            doctors: doctors.length,
-            appointments: appointments.length
+            doctors: doctorCount,
+            appointments: appointmentCount
         };
-        
+
         res.json({ success: true, stats: statsData });
     } catch (error) {
         logger.error('Admin controller error', { error: error.message });
-        res.json({ success: false, message: error.message });
+        res.status(500).json({ success: false, message: error.message });
     }
 };
 
@@ -188,7 +207,7 @@ const deleteDoctor = async (req, res) => {
         // Also cancel all future appointments for this doctor
         await appointmentModel.updateMany(
             { docId, cancelled: false, isCompleted: false },
-            { cancelled: true }
+            { cancelled: true, status: 'cancelled' }
         );
 
         res.json({ success: true, message: 'Doctor Deleted' });
